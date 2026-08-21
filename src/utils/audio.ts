@@ -1,5 +1,5 @@
 import { spawn } from "child_process";
-import { readdir, stat, access, mkdir, unlink } from "fs/promises";
+import { readdir, stat, access, mkdir, unlink, open } from "fs/promises";
 import { join } from "path";
 import {
   TEMP_DIRECTORY,
@@ -87,6 +87,78 @@ export function buildSoxCommand(outputPath: string, soxPath: string): string[] {
     RECORDING_BITS.toString(),
     outputPath,
   ];
+}
+
+/**
+ * Rewrites the RIFF and `data` chunk size fields of a WAV file to their real
+ * values.
+ *
+ * When SoX records from the live device (`-d`) the final length is unknown, so
+ * it writes a streaming placeholder (~0x7FFFFFFF) into both size fields and,
+ * because we stop it with SIGINT, never seeks back to patch them. whisper-1
+ * ignores the header and reads to EOF, but the stricter gpt-4o-transcribe
+ * decoder trusts the bogus ~2GB size and rejects the file with
+ * "This model does not support the format you provided". Patching the two size
+ * fields to match the actual file size makes the WAV spec-compliant for every
+ * model. The operation is idempotent and safe to run on already-correct files.
+ */
+export async function fixWavHeader(filePath: string): Promise<void> {
+  const { size: fileSize } = await stat(filePath);
+  if (fileSize < 44) {
+    return;
+  }
+
+  const handle = await open(filePath, "r+");
+  try {
+    const headerSize = Math.min(fileSize, 65536);
+    const header = new Uint8Array(headerSize);
+    await handle.read(header, 0, headerSize, 0);
+    const view = new DataView(header.buffer);
+    const ascii = (start: number) =>
+      String.fromCharCode(...header.subarray(start, start + 4));
+
+    if (ascii(0) !== "RIFF" || ascii(8) !== "WAVE") {
+      return;
+    }
+
+    // Walk the chunk list to find `data`. Chunks before it (e.g. `fmt `) carry
+    // reliable sizes; only RIFF/data hold the streaming placeholder.
+    let offset = 12;
+    let dataSizeFieldOffset = -1;
+    let dataStart = -1;
+    while (offset + 8 <= header.length) {
+      const chunkSize = view.getUint32(offset + 4, true);
+      if (ascii(offset) === "data") {
+        dataSizeFieldOffset = offset + 4;
+        dataStart = offset + 8;
+        break;
+      }
+      offset += 8 + chunkSize + (chunkSize % 2); // Chunks are word-aligned.
+    }
+
+    if (dataSizeFieldOffset < 0) {
+      return;
+    }
+
+    const riffSize = fileSize - 8;
+    const dataSize = fileSize - dataStart;
+
+    if (
+      view.getUint32(4, true) === riffSize &&
+      view.getUint32(dataSizeFieldOffset, true) === dataSize
+    ) {
+      return; // Already correct; idempotent.
+    }
+
+    const buf = new Uint8Array(4);
+    const bufView = new DataView(buf.buffer);
+    bufView.setUint32(0, riffSize, true);
+    await handle.write(buf, 0, 4, 4);
+    bufView.setUint32(0, dataSize, true);
+    await handle.write(buf, 0, 4, dataSizeFieldOffset);
+  } finally {
+    await handle.close();
+  }
 }
 
 export async function validateAudioFile(
