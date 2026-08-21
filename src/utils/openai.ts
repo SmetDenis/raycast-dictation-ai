@@ -4,6 +4,7 @@ import { getPreferenceValues } from "@raycast/api";
 import { ErrorTypes, Preferences, DetailedTranscriptionResult } from "../types";
 import { handleOpenAIError } from "./errors";
 import { loadTranscriptionContext } from "./prompts";
+import { fixWavHeader } from "./audio";
 
 interface OpenAITranscription {
   text: string;
@@ -26,6 +27,10 @@ export async function transcribeAudioDetailed(
   let audioFile: ReturnType<typeof createReadStream> | undefined;
 
   try {
+    // Recorded WAVs can carry placeholder chunk sizes that stricter decoders
+    // (e.g. gpt-4o-transcribe) reject; ensure the header is correct first.
+    await fixWavHeader(filePath);
+
     audioFile = createReadStream(filePath);
 
     const transcription = await createTranscription(

@@ -8,6 +8,7 @@ import {
   checkSoxInstalled,
   buildSoxCommand,
   validateAudioFile,
+  fixWavHeader,
 } from "../utils/audio";
 import { ErrorTypes } from "../types";
 
@@ -132,6 +133,11 @@ export function useAudioRecorder(): UseAudioRecorderReturn {
 
       // Validate the recorded file
       if (recordingPath) {
+        // SoX leaves placeholder chunk sizes in the WAV header when recording
+        // from the live device; patch them so stricter decoders (e.g.
+        // gpt-4o-transcribe) accept the file.
+        await fixWavHeader(recordingPath);
+
         const validation = await validateAudioFile(recordingPath);
         if (!validation.isValid) {
           throw new Error(validation.error || ErrorTypes.AUDIO_INVALID);
