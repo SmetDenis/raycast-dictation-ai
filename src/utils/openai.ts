@@ -1,4 +1,4 @@
-import OpenAI from "openai";
+import OpenAI, { APIError } from "openai";
 import { createReadStream } from "fs";
 import { getPreferenceValues } from "@raycast/api";
 import { ErrorTypes, Preferences, DetailedTranscriptionResult } from "../types";
@@ -56,7 +56,22 @@ export async function transcribeAudioDetailed(
 
     throw new Error("Unexpected response format from OpenAI");
   } catch (error) {
-    console.error("OpenAI transcription error:", error);
+    if (error instanceof APIError) {
+      console.error("OpenAI transcription APIError:", {
+        status: error.status,
+        code: error.code,
+        type: error.type,
+        param: error.param,
+        message: error.message,
+        body: error.error,
+        requestModel: preferences.model || "whisper-1",
+        baseURL: preferences.baseURL || "https://api.openai.com/v1",
+        language: preferences.language,
+        temperature: preferences.temperature,
+      });
+    } else {
+      console.error("OpenAI transcription error:", error);
+    }
     handleOpenAIError(error);
     throw error;
   } finally {
